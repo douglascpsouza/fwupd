@@ -13,6 +13,7 @@
 #include "fu-context-private.h"
 #include "fu-efi-signature-private.h"
 #include "fu-efi-x509-signature-private.h"
+#include "fu-pefile-struct.h"
 #include "fu-plugin-private.h"
 #include "fu-security-attrs-private.h"
 #include "fu-uefi-boot-db-device.h"
@@ -1276,6 +1277,171 @@ fu_uefi_boot_dbx_svn_child_func(void)
 	}
 }
 
+/* self-signed "O=Test,CN=Test Revocable CA 2011", marked as revocable in the test quirk file */
+static const gchar *fu_uefi_boot_self_test_ca2011_base64 =
+    "MIIBpDCCAUqgAwIBAgIBATAKBggqhkjOPQQDAjAwMQ0wCwYDVQQKDARUZXN0MR8wHQYDVQQDDBZU"
+    "ZXN0IFJldm9jYWJsZSBDQSAyMDExMCAXDTI2MTEyODE5MDMwMVoYDzIxMjYxMTA0MTkwMzAxWjAw"
+    "MQ0wCwYDVQQKDARUZXN0MR8wHQYDVQQDDBZUZXN0IFJldm9jYWJsZSBDQSAyMDExMFkwEwYHKoZI"
+    "zj0CAQYIKoZIzj0DAQcDQgAEAeuCh/EA4wFEHSOLD5TXR3K4ujU7XNxO8A6MzJW8B8Q+f7luISvf"
+    "qYMogX1Kos29eVySrWuYHlfMOtxFOicOxqNTMFEwHQYDVR0OBBYEFFVWYxp2jIWqApVD9cs4t/j8"
+    "OtryMB8GA1UdIwQYMBaAFFVWYxp2jIWqApVD9cs4t/j8OtryMA8GA1UdEwEB/wQFMAMBAf8wCgYI"
+    "KoZIzj0EAwIDSAAwRQIgZlohkBQeBzHhBoaoRmJLqQs0KLgvIDaIquG24Ue2y0kCIQC82UGxAMH+"
+    "pl0klvjM7oRS3ZoZc4RsTREv0PJ4ob434Q==";
+
+/* self-signed "O=Test,CN=Test Revocable CA 2023", the replacement for the 2011 CA */
+static const gchar *fu_uefi_boot_self_test_ca2023_base64 =
+    "MIIBpTCCAUqgAwIBAgIBAjAKBggqhkjOPQQDAjAwMQ0wCwYDVQQKDARUZXN0MR8wHQYDVQQDDBZU"
+    "ZXN0IFJldm9jYWJsZSBDQSAyMDIzMCAXDTI2MTEyODE5MDMwMVoYDzIxMjYxMTA0MTkwMzAxWjAw"
+    "MQ0wCwYDVQQKDARUZXN0MR8wHQYDVQQDDBZUZXN0IFJldm9jYWJsZSBDQSAyMDIzMFkwEwYHKoZI"
+    "zj0CAQYIKoZIzj0DAQcDQgAE49k3mMA9Dy3XZA8L/f3Vc1OFu4yridzkEDd7O2FuGbX/oGsLupnA"
+    "4T9H2HJhOzq8SqyEFc6bDeyO2V6U9amzZqNTMFEwHQYDVR0OBBYEFDKlBEVLgbwJ+0I9uIMtlG0J"
+    "GOVqMB8GA1UdIwQYMBaAFDKlBEVLgbwJ+0I9uIMtlG0JGOVqMA8GA1UdEwEB/wQFMAMBAf8wCgYI"
+    "KoZIzj0EAwIDSQAwRgIhAJMJN/dD5kQeQ8mBkGuQ8M11ihmN75FNJFjrXaWPbMXwAiEA0Kdrtmwl"
+    "IQwWVE8QVY68wr0EzbzR709qGETY2jxhBxg=";
+
+/* PKCS#7 containing "O=Test,CN=Test Bootloader" issued by "O=Test,CN=Test Revocable CA 2011" */
+static const gchar *fu_uefi_boot_self_test_leaf_pkcs7_base64 =
+    "MIIBuwYJKoZIhvcNAQcCoIIBrDCCAagCAQExADALBgkqhkiG9w0BBwGgggGQMIIBjDCCATKgAwIB"
+    "AgIBAzAKBggqhkjOPQQDAjAwMQ0wCwYDVQQKDARUZXN0MR8wHQYDVQQDDBZUZXN0IFJldm9jYWJs"
+    "ZSBDQSAyMDExMCAXDTI2MTEyODE5MDMwMVoYDzIxMjYxMTA0MTkwMzAxWjApMQ0wCwYDVQQKDARU"
+    "ZXN0MRgwFgYDVQQDDA9UZXN0IEJvb3Rsb2FkZXIwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQ5"
+    "BVCfNtrORRBZz6K5rDyXwEmqQONlM1baUqf46bv5TFRdZ1XV0JEbqkO4T/91c0TPvaaZeyOME/r+"
+    "rRpA2y8Bo0IwQDAdBgNVHQ4EFgQUUECanasvl/JjPwC8sU+E4pCpDwEwHwYDVR0jBBgwFoAUVVZj"
+    "GnaMhaoClUP1yzi3+Pw62vIwCgYIKoZIzj0EAwIDSAAwRQIhAIQGQ9a2n8rRRNPHH4j/Img6Fnk8"
+    "lqgWLpIkPfOSQoLbAiBTVgWIMrDwFTR+jouHwNKbPLNdpD59JYEZzQL5edHezjEA";
+
+/* a raw signature, so that the DER data is written verbatim rather than regenerated */
+static FuEfiSignature *
+fu_uefi_boot_self_test_x509_raw_new(const gchar *base64)
+{
+	gsize bufsz = 0;
+	guint8 *buf = g_base64_decode(base64, &bufsz);
+	g_autoptr(FuEfiSignature) sig = fu_efi_signature_new(FU_EFI_SIGNATURE_KIND_X509);
+	g_autoptr(GBytes) blob = g_bytes_new_take(buf, bufsz);
+	fu_efi_signature_set_owner(sig, FU_EFI_SIGNATURE_GUID_MICROSOFT);
+	fu_firmware_set_bytes(FU_FIRMWARE(sig), blob);
+	return g_steal_pointer(&sig);
+}
+
+static void
+fu_uefi_boot_self_test_siglist_add_raw(FuFirmware *siglist, const gchar *base64)
+{
+	gboolean ret;
+	g_autoptr(FuEfiSignature) sig = fu_uefi_boot_self_test_x509_raw_new(base64);
+	g_autoptr(GError) error = NULL;
+	ret = fu_firmware_add_image(siglist, FU_FIRMWARE(sig), &error);
+	g_assert_no_error(error);
+	g_assert_true(ret);
+}
+
+static void
+fu_uefi_boot_dbx_validate_signer_func(void)
+{
+	gboolean ret;
+	gsize bufsz = 0;
+	gsize cert_table_offset;
+	gsize cert_table_hdr = FU_STRUCT_PE_DOS_HEADER_SIZE + FU_STRUCT_PE_COFF_FILE_HEADER_SIZE +
+			       FU_STRUCT_PE_COFF_OPTIONAL_HEADER64_OFFSET_CERTIFICATE_TABLE;
+	g_autofree gchar *fn_pe = NULL;
+	g_autofree guint8 *buf = NULL;
+	g_autoptr(FuContext) ctx = fu_context_new();
+	g_autoptr(FuFirmware) img = fu_firmware_new();
+	g_autoptr(FuFirmware) pefile = fu_pefile_firmware_new();
+	g_autoptr(FuFirmware) siglist_bad = fu_efi_signature_list_new();
+	g_autoptr(FuFirmware) siglist_good = fu_efi_signature_list_new();
+	g_autoptr(FuStructPeWinCertificate) st = fu_struct_pe_win_certificate_new();
+	g_autoptr(FuTemporaryDirectory) tmpdir = NULL;
+	g_autoptr(GByteArray) blob = NULL;
+	g_autoptr(GBytes) blob_img = g_bytes_new_static("hello world", 11);
+	g_autoptr(GBytes) blob_pe = NULL;
+	g_autoptr(GError) error = NULL;
+
+#ifndef HAVE_GNUTLS
+	g_test_skip("requires GnuTLS");
+	return;
+#endif
+
+	/* a PE file signed by a certificate issued by the 2011 CA */
+	fu_firmware_set_id(img, ".text");
+	fu_firmware_set_bytes(img, blob_img);
+	ret = fu_firmware_add_image(pefile, img, &error);
+	g_assert_no_error(error);
+	g_assert_true(ret);
+	blob = fu_firmware_write_array(pefile, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(blob);
+	fu_byte_array_set_size(blob, fu_common_align_up(blob->len, 3), 0x0);
+	cert_table_offset = blob->len;
+	buf = g_base64_decode(fu_uefi_boot_self_test_leaf_pkcs7_base64, &bufsz);
+	fu_struct_pe_win_certificate_set_length(st, FU_STRUCT_PE_WIN_CERTIFICATE_SIZE + bufsz);
+	g_byte_array_append(blob, st->buf->data, st->buf->len);
+	g_byte_array_append(blob, buf, bufsz);
+	fu_byte_array_set_size(blob, fu_common_align_up(blob->len, 3), 0x0);
+	ret = fu_memwrite_uint32_safe(blob->data,
+				      blob->len,
+				      cert_table_hdr,
+				      cert_table_offset,
+				      G_LITTLE_ENDIAN,
+				      &error);
+	g_assert_no_error(error);
+	g_assert_true(ret);
+	ret = fu_memwrite_uint32_safe(blob->data,
+				      blob->len,
+				      cert_table_hdr + sizeof(guint32),
+				      blob->len - cert_table_offset,
+				      G_LITTLE_ENDIAN,
+				      &error);
+	g_assert_no_error(error);
+	g_assert_true(ret);
+	tmpdir = fu_temporary_directory_new("uefi-boot-dbx-signer", &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(tmpdir);
+	fn_pe = fu_temporary_directory_build(tmpdir, "bootx64.efi", NULL);
+	blob_pe = g_bytes_new(blob->data, blob->len);
+	ret = fu_bytes_set_contents(fn_pe, blob_pe, &error);
+	g_assert_no_error(error);
+	g_assert_true(ret);
+
+	/* the siglists have to be parsed to get the X.509 subject */
+	fu_uefi_boot_self_test_siglist_add_raw(siglist_bad, fu_uefi_boot_self_test_ca2011_base64);
+	fu_uefi_boot_self_test_siglist_add_raw(siglist_good, fu_uefi_boot_self_test_ca2023_base64);
+	{
+		FuFirmware *siglists[] = {siglist_bad, siglist_good};
+		gboolean expected[] = {FALSE, TRUE};
+		for (guint i = 0; i < G_N_ELEMENTS(siglists); i++) {
+			g_autoptr(FuFirmware) siglist = fu_efi_signature_list_new();
+			g_autoptr(GBytes) blob_siglist = NULL;
+			g_autoptr(GError) error_local = NULL;
+
+			blob_siglist = fu_firmware_write(siglists[i], &error_local);
+			g_assert_no_error(error_local);
+			g_assert_nonnull(blob_siglist);
+			ret = fu_firmware_parse_bytes(siglist,
+						      blob_siglist,
+						      0x0,
+						      FU_FIRMWARE_PARSE_FLAG_NONE,
+						      &error_local);
+			g_assert_no_error(error_local);
+			g_assert_true(ret);
+			ret = fu_uefi_boot_dbx_signature_list_validate_filename(
+			    ctx,
+			    FU_EFI_SIGNATURE_LIST(siglist),
+			    fn_pe,
+			    FU_FIRMWARE_PARSE_FLAG_NONE,
+			    &error_local);
+			if (expected[i]) {
+				g_assert_no_error(error_local);
+				g_assert_true(ret);
+			} else {
+				g_assert_error(error_local,
+					       FWUPD_ERROR,
+					       FWUPD_ERROR_NEEDS_USER_ACTION);
+				g_assert_false(ret);
+			}
+		}
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1312,6 +1478,7 @@ main(int argc, char **argv)
 	g_test_add_func("/uefi-boot/dbx/validate-filename",
 			fu_uefi_boot_dbx_validate_filename_func);
 	g_test_add_func("/uefi-boot/dbx/svn-child", fu_uefi_boot_dbx_svn_child_func);
+	g_test_add_func("/uefi-boot/dbx/validate-signer", fu_uefi_boot_dbx_validate_signer_func);
 	g_test_add_func("/uefi-boot/dbx-svn/version", fu_uefi_boot_dbx_svn_version_func);
 	g_test_add_func("/uefi-boot/dbx-svn/unknown", fu_uefi_boot_dbx_svn_unknown_func);
 	g_test_add_func("/uefi-boot/dbx-svn/not-microsoft",
